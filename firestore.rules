@@ -1,0 +1,103 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validations ---
+    function isValidUser(data, isCreate) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'createdAt']) &&
+             data.keys().size() == 5 &&
+             data.uid == request.auth.uid &&
+             data.email is string &&
+             data.displayName is string &&
+             data.photoURL is string &&
+             (isCreate ? data.createdAt == request.time : true);
+    }
+
+    function isValidPrescription(data, isCreate) {
+      return data.keys().hasAll(['userId', 'name', 'dosage', 'frequency', 'instructions', 'createdAt', 'updatedAt']) &&
+             data.keys().size() == 7 &&
+             data.userId == request.auth.uid &&
+             data.name is string && data.name.size() <= 100 &&
+             data.dosage is string && data.dosage.size() <= 50 &&
+             data.frequency is string && data.frequency.size() <= 50 &&
+             data.instructions is string && data.instructions.size() <= 500 &&
+             (isCreate ? data.createdAt == request.time : true) &&
+             data.updatedAt == request.time;
+    }
+
+    function isValidReminder(data, isCreate) {
+      return data.keys().hasAll(['userId', 'prescriptionId', 'prescriptionName', 'time', 'status', 'createdAt']) &&
+             data.keys().size() == 6 &&
+             data.userId == request.auth.uid &&
+             data.prescriptionId is string &&
+             data.prescriptionName is string &&
+             data.time is timestamp &&
+             data.status in ['pending', 'taken', 'skipped'] &&
+             (isCreate ? data.createdAt == request.time : true);
+    }
+
+    // --- Rules ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(incoming(), true);
+      allow update: if isOwner(userId) && 
+                      isValidUser(incoming(), false) && 
+                      incoming().uid == existing().uid &&
+                      incoming().createdAt == existing().createdAt &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL']);
+    }
+
+    match /prescriptions/{prescriptionId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidPrescription(incoming(), true);
+      allow update: if isSignedIn() && 
+                      isOwner(existing().userId) && 
+                      isValidPrescription(incoming(), false) &&
+                      incoming().userId == existing().userId &&
+                      incoming().createdAt == existing().createdAt &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['name', 'dosage', 'frequency', 'instructions', 'updatedAt']);
+      allow delete: if isSignedIn() && isOwner(existing().userId);
+    }
+
+    match /reminders/{reminderId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidReminder(incoming(), true);
+      allow update: if isSignedIn() && 
+                      isOwner(existing().userId) && 
+                      isValidReminder(incoming(), false) &&
+                      incoming().userId == existing().userId &&
+                      incoming().prescriptionId == existing().prescriptionId &&
+                      incoming().createdAt == existing().createdAt &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'time']);
+      allow delete: if isSignedIn() && isOwner(existing().userId);
+    }
+  }
+}
